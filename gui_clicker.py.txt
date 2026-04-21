@@ -1,0 +1,324 @@
+# CRITICAL: Pre-Boot DPI Bypass
+import ctypes
+import ctypes.wintypes
+
+try:
+    ctypes.windll.shcore.SetProcessDpiAwareness(2) # Per-Monitor V2
+except:
+    try: ctypes.windll.user32.SetProcessDPIAware()
+    except: pass
+
+import threading
+import time
+import winsound
+import json
+import os
+import random
+import tkinter as tk
+from tkinter import ttk, filedialog
+from pynput import mouse, keyboard
+
+CONFIG_FILE = "config.json"
+
+# Mouse Constants for Windows API
+MOUSEEVENTF_MOVE = 0x0001
+MOUSEEVENTF_ABSOLUTE = 0x8000
+
+def get_real_cursor():
+    """Forces Python to ask the Windows OS directly for exact pixel coordinates."""
+    pt = ctypes.wintypes.POINT()
+    ctypes.windll.user32.GetCursorPos(ctypes.byref(pt))
+    return pt.x, pt.y
+
+class VisualCircle(tk.Toplevel):
+    def __init__(self):
+        super().__init__()
+        self.overrideredirect(True)
+        self.attributes("-topmost", True)
+        self.attributes("-transparentcolor", "white")
+        self.config(bg="white")
+        self.canvas = tk.Canvas(self, width=40, height=40, bg="white", highlightthickness=0)
+        self.canvas.pack()
+        self.canvas.create_oval(5, 5, 35, 35, outline="red", width=3)
+        self.lift()
+
+    def move_to(self, x, y):
+        self.geometry(f"+{int(x)-20}+{int(y)-20}")
+
+class UltimateAutomationPro:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Automation Pro")
+        self.root.geometry("450x980")
+        self.root.configure(bg="#0d0d0d")
+        self.root.attributes('-topmost', True)
+        
+        if os.path.exists("icon.ico"):
+            self.root.iconbitmap("icon.ico")
+        
+        self.mouse_ctrl = mouse.Controller()
+        self.kb_ctrl = keyboard.Controller()
+        
+        # State
+        self.clicker_running = False
+        self.macro_playing = False
+        self.is_recording = False
+        self.is_waiting = False # Safety guard for countdown
+        self.total_clicks = 0
+        self.macro_events = []
+        self.start_time = 0
+        
+        self.clicker_key = None
+        self.macro_key = None
+        self.setting_key_type = None 
+        
+        self.loop_macro = tk.BooleanVar(value=False)
+        self.randomize_clicks = tk.BooleanVar(value=False)
+        self.speed_multiplier = tk.DoubleVar(value=1.0)
+        
+        self.vcmd = (self.root.register(self.validate_numbers), '%P')
+
+        # --- UI ---
+        tk.Label(root, text="AUTOMATION PRO", font=("Impact", 32), bg="#0d0d0d", fg="#00ffcc").pack(pady=10)
+
+        # CLICKER SECTION
+        tk.Label(root, text="⚡ HIGH-SPEED CLICKER", font=("Arial", 10, "bold"), bg="#0d0d0d", fg="#666").pack()
+        self.delay_entry = tk.Entry(self.root, width=10, justify="center", bg="#111", fg="#00ffcc", relief="flat", validate='key', validatecommand=self.vcmd)
+        self.delay_entry.insert(0, "0.001")
+        self.delay_entry.pack(pady=2)
+        
+        tk.Checkbutton(root, text="Randomize Delay", variable=self.randomize_clicks, command=self.save_config, bg="#0d0d0d", fg="#666", selectcolor="#1a1a1a", font=("Arial", 8)).pack()
+        
+        tk.Label(root, text="Secondary Key Tap:", bg="#0d0d0d", fg="#444", font=("Arial", 8, "bold")).pack()
+        self.extra_key_var = tk.StringVar(value="None")
+        self.key_menu = ttk.Combobox(root, textvariable=self.extra_key_var, values=["None", "Space", "Shift", "Control", "Enter", "w", "a", "s", "d"], state="readonly")
+        self.key_menu.bind("<<ComboboxSelected>>", lambda e: self.save_config())
+        self.key_menu.pack(pady=2)
+
+        self.click_hotkey_btn = tk.Button(root, text="SET CLICKER HOTKEY", command=lambda: self.prep_hotkey('clicker'), bg="#1a1a1a", fg="#00ffcc", relief="flat")
+        self.click_hotkey_btn.pack(pady=5)
+        self.click_status = tk.Label(root, text="Clicks: 0", font=("Consolas", 12), bg="#0d0d0d", fg="#00ffcc")
+        self.click_status.pack()
+
+        # MACRO SECTION
+        tk.Frame(root, height=2, bg="#333").pack(fill="x", padx=20, pady=15)
+        tk.Label(root, text="🎬 MACRO ENGINE", font=("Arial", 10, "bold"), bg="#0d0d0d", fg="#666").pack()
+        
+        self.rec_btn = tk.Button(root, text="🔴 START RECORDING", command=self.toggle_record, bg="#220000", fg="white", width=20, relief="flat", font=("Arial", 10, "bold"))
+        self.rec_btn.pack(pady=5)
+
+        self.macro_hotkey_btn = tk.Button(root, text="SET PLAYBACK HOTKEY", command=lambda: self.prep_hotkey('macro'), bg="#1a1a1a", fg="#ffcc00", relief="flat")
+        self.macro_hotkey_btn.pack(pady=5)
+
+        tk.Label(root, text="Playback Speed:", bg="#0d0d0d", fg="#444", font=("Arial", 8, "bold")).pack()
+        self.speed_spin = tk.Spinbox(root, from_=0.1, to=10.0, increment=0.1, format="%.1f", textvariable=self.speed_multiplier, command=self.save_config, width=10, justify="center", bg="#111", fg="#ffcc00")
+        self.speed_spin.pack(pady=5)
+
+        ops_frame = tk.Frame(root, bg="#0d0d0d")
+        ops_frame.pack(pady=10)
+        tk.Button(ops_frame, text="Save Macro", command=self.save_macro_file, bg="#1a1a1a", fg="white", relief="flat", width=8).pack(side="left", padx=2)
+        tk.Button(ops_frame, text="Load Macro", command=self.load_macro_file, bg="#1a1a1a", fg="white", relief="flat", width=8).pack(side="left", padx=2)
+        tk.Button(ops_frame, text="Clear", command=self.clear_macro, bg="#331111", fg="white", relief="flat", width=6).pack(side="left", padx=2)
+
+        tk.Checkbutton(root, text="Repeat Macro", variable=self.loop_macro, command=self.save_config, bg="#0d0d0d", fg="#888", selectcolor="#1a1a1a").pack()
+        self.macro_status = tk.Label(root, text="Macro: Empty", font=("Consolas", 11), bg="#0d0d0d", fg="#ffcc00")
+        self.macro_status.pack(pady=5)
+
+        # Load settings immediately
+        self.load_config()
+
+        threading.Thread(target=self.clicker_loop, daemon=True).start()
+        keyboard.Listener(on_press=self.on_press, on_release=self.on_release).start()
+        mouse.Listener(on_click=self.on_click, on_move=self.on_move).start()
+        
+        self.delay_entry.bind("<KeyRelease>", lambda e: self.save_config())
+
+    # --- CONFIGURATION SAVING & LOADING ---
+    def save_config(self):
+        try:
+            data = {
+                "click_interval": self.delay_entry.get(),
+                "playback_speed": self.speed_multiplier.get(),
+                "secondary_key": self.extra_key_var.get(),
+                "randomize": self.randomize_clicks.get(),
+                "loop": self.loop_macro.get(),
+                "clicker_key": str(self.clicker_key) if self.clicker_key else None,
+                "macro_key": str(self.macro_key) if self.macro_key else None
+            }
+            with open(CONFIG_FILE, "w") as f:
+                json.dump(data, f)
+        except: pass
+
+    def load_config(self):
+        if not os.path.exists(CONFIG_FILE): return
+        try:
+            with open(CONFIG_FILE, "r") as f:
+                data = json.load(f)
+            self.delay_entry.delete(0, tk.END); self.delay_entry.insert(0, str(data.get("click_interval", "0.001")))
+            self.speed_multiplier.set(data.get("playback_speed", 1.0))
+            self.extra_key_var.set(data.get("secondary_key", "None"))
+            self.randomize_clicks.set(data.get("randomize", False))
+            self.loop_macro.set(data.get("loop", False))
+            
+            def parse_key(k_str):
+                if not k_str or k_str == "None": return None
+                if "Key." in k_str: return getattr(keyboard.Key, k_str.split(".")[1])
+                return k_str.replace("'", "")
+
+            self.clicker_key = parse_key(data.get("clicker_key"))
+            if self.clicker_key:
+                name = str(self.clicker_key).replace("'", "").replace("Key.", "").upper()
+                self.click_hotkey_btn.config(text=f"CLICKER: {name}", fg="#00ffcc")
+
+            self.macro_key = parse_key(data.get("macro_key"))
+            if self.macro_key:
+                name = str(self.macro_key).replace("'", "").replace("Key.", "").upper()
+                self.macro_hotkey_btn.config(text=f"PLAY: {name}", fg="#ffcc00")
+        except: pass
+
+    def play_tick(self, f): threading.Thread(target=lambda: winsound.Beep(f, 100), daemon=True).start()
+    def validate_numbers(self, P):
+        if P == "" or P == ".": return True
+        try: float(P); return True
+        except: return False
+
+    def prep_hotkey(self, type):
+        self.setting_key_type = type
+        btn = self.click_hotkey_btn if type == 'clicker' else self.macro_hotkey_btn
+        btn.config(text="PRESS ANY KEY...", bg="#ffcc00", fg="black")
+
+    def on_press(self, key):
+        if self.setting_key_type:
+            name = str(key).replace("'", "").replace("Key.", "").upper()
+            if self.setting_key_type == 'clicker':
+                self.clicker_key = key
+                self.click_hotkey_btn.config(text=f"CLICKER: {name}", bg="#1a1a1a", fg="#00ffcc")
+            else:
+                self.macro_key = key
+                self.macro_hotkey_btn.config(text=f"PLAY: {name}", bg="#1a1a1a", fg="#ffcc00")
+            self.setting_key_type = None
+            self.save_config(); return
+            
+        # --- HOTKEY TRIGGER FOR START/STOP ---
+        try:
+            if hasattr(key, 'char') and key.char == ']':
+                self.root.after(0, self.toggle_record)
+                return # Don't record the trigger key
+        except: pass
+
+        if key == self.macro_key: self.toggle_macro_play()
+        if key == self.clicker_key: self.clicker_running = not self.clicker_running
+        if self.is_recording: self.macro_events.append(('k_down', key, time.time() - self.start_time))
+
+    def on_release(self, key):
+        if self.is_recording:
+            try:
+                if hasattr(key, 'char') and key.char == ']': return
+            except: pass
+            self.macro_events.append(('k_up', key, time.time() - self.start_time))
+
+    def on_move(self, x, y):
+        if self.is_recording: 
+            rx, ry = get_real_cursor()
+            self.macro_events.append(('m_move', rx, ry, time.time() - self.start_time))
+
+    def on_click(self, x, y, button, pressed):
+        if self.is_recording: 
+            rx, ry = get_real_cursor()
+            self.macro_events.append(('m_click', rx, ry, button, pressed, time.time() - self.start_time))
+
+    def toggle_record(self):
+        if self.is_waiting: return # Block double-starts during countdown
+        if not self.is_recording:
+            def countdown():
+                self.is_waiting = True
+                self.rec_btn.config(state="disabled")
+                circle = VisualCircle()
+                for i in range(20, 0, -1):
+                    rx, ry = get_real_cursor()
+                    circle.move_to(rx, ry)
+                    if i % 10 == 0:
+                        self.macro_status.config(text=f"CALIBRATING ({i//10}s)...", fg="#ffcc00")
+                        self.play_tick(1000)
+                    time.sleep(0.1)
+                circle.destroy()
+                self.macro_events = []
+                self.start_time = time.time()
+                self.is_waiting = False
+                self.is_recording = True
+                self.rec_btn.config(text="⏹ STOP RECORDING", bg="#ff0000", state="normal")
+                self.macro_status.config(text="● RECORDING", fg="#ff4444")
+                self.play_tick(1500)
+            threading.Thread(target=countdown).start()
+        else:
+            self.is_recording = False
+            self.rec_btn.config(text="🔴 START RECORDING", bg="#220000")
+            self.macro_status.config(text=f"Stored {len(self.macro_events)} Events", fg="#00ffcc")
+            self.play_tick(800)
+
+    def toggle_macro_play(self):
+        if not self.macro_events or self.is_recording: return
+        self.macro_playing = not self.macro_playing
+        self.macro_status.config(text="PLAYING..." if self.macro_playing else "STOPPED", fg="#00ffcc" if self.macro_playing else "#ffcc00")
+        if self.macro_playing: threading.Thread(target=self.macro_playback_loop, daemon=True).start()
+
+    def macro_playback_loop(self):
+        sw = ctypes.windll.user32.GetSystemMetrics(0)
+        sh = ctypes.windll.user32.GetSystemMetrics(1)
+        while self.macro_playing:
+            last_t = 0
+            speed = self.speed_multiplier.get()
+            for ev in self.macro_events:
+                if not self.macro_playing: break
+                time.sleep(max(0, (ev[-1] - last_t) / speed))
+                last_t = ev[-1]
+                if ev[0] in ['m_move', 'm_click']:
+                    nx, ny = int(ev[1] * 65535 / sw), int(ev[2] * 65535 / sh)
+                    ctypes.windll.user32.mouse_event(MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE, nx, ny, 0, 0)
+                    if ev[0] == 'm_click':
+                        btn = mouse.Button.left if "left" in str(ev[3]) else mouse.Button.right
+                        if ev[4]: self.mouse_ctrl.press(btn)
+                        else: self.mouse_ctrl.release(btn)
+                elif 'k_' in ev[0]:
+                    k = str(ev[1]).replace("'", "")
+                    try:
+                        key_obj = getattr(keyboard.Key, k.split(".")[-1]) if "Key." in k else k
+                        if ev[0] == 'k_down': self.kb_ctrl.press(key_obj)
+                        else: self.kb_ctrl.release(key_obj)
+                    except: pass
+            if not self.loop_macro.get(): break
+        self.macro_playing = False
+        self.root.after(0, lambda: self.macro_status.config(text="Finished", fg="#444"))
+
+    def clicker_loop(self):
+        while True:
+            if self.clicker_running:
+                try:
+                    val = self.delay_entry.get()
+                    delay = float(val) if val and val != "." else 0.001
+                    if self.randomize_clicks.get(): delay += random.uniform(0, 0.01)
+                    self.mouse_ctrl.click(mouse.Button.left)
+                    choice = self.extra_key_var.get()
+                    if choice != "None":
+                        k_map = {"Space": keyboard.Key.space, "Shift": keyboard.Key.shift, "Control": keyboard.Key.ctrl, "Enter": keyboard.Key.enter}
+                        target = k_map.get(choice, choice)
+                        self.kb_ctrl.press(target); self.kb_ctrl.release(target)
+                    self.total_clicks += 1
+                    if self.total_clicks % 5 == 0: self.click_status.config(text=f"Clicks: {self.total_clicks}")
+                    time.sleep(delay)
+                except: time.sleep(0.1)
+            else: time.sleep(0.1)
+
+    def save_macro_file(self): 
+        p = filedialog.asksaveasfilename(defaultextension=".json")
+        if p:
+            with open(p, 'w') as f: json.dump(self.macro_events, f)
+    def load_macro_file(self):
+        p = filedialog.askopenfilename()
+        if p:
+            with open(p, 'r') as f: self.macro_events = [tuple(x) for x in json.load(f)]
+            self.macro_status.config(text="Loaded", fg="#00ffcc")
+    def clear_macro(self): self.macro_events = []; self.macro_status.config(text="Cleared")
+
+if __name__ == "__main__":
+    root = tk.Tk(); app = UltimateAutomationPro(root); root.mainloop()

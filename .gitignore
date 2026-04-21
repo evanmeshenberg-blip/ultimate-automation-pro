@@ -1,0 +1,9 @@
+build/
+dist/*.bak
+__pycache__/
+*.pyc
+*.pyo
+config.json
+debug.log
+dist/debug.log
+dist/automation_pro_config.json
