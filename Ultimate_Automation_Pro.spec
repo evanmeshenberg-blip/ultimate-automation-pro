@@ -2,11 +2,16 @@
 
 
 a = Analysis(
-    ['gui_clicker.py'],
-    pathex=[],
+    ['main.py'],
+    pathex=['.'],
     binaries=[],
     datas=[],
-    hiddenimports=[],
+    hiddenimports=[
+        'config', 'log',
+        'engine', 'engine.input', 'engine.clicker', 'engine.macro', 'engine.hotkeys',
+        'ui', 'ui.theme', 'ui.widgets', 'ui.editor', 'ui.app',
+        'pynput.keyboard._win32', 'pynput.mouse._win32',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
